@@ -1,0 +1,85 @@
+# Publishes a download for each new T3 Code version, and for each change to VERSION.
+# If T3 changed something voice needs, the build fails and an issue is opened instead.
+name: Release
+
+on:
+  schedule:
+    - cron: "17 */6 * * *" # stable
+    - cron: "47 4 * * *" # nightly, once a day
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+concurrency: release
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        channel: [stable, nightly]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the newest T3 Code version
+        id: plan
+        run: |
+          channel="${{ matrix.channel }}"
+          schedule="${{ github.event.schedule }}"
+          if [ "$channel" = stable ]; then pattern='v[0-9]+\.[0-9]+\.[0-9]+'
+          else pattern='v[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]+\.[0-9]+'; fi
+          version="$(git ls-remote --tags https://github.com/pingdotgg/t3code.git |
+            sed -nE "s#.*refs/tags/($pattern)\$#\1#p" | sort -V | tail -n 1)"
+          tag="$(cat VERSION)-for-$version"
+          build=true
+          if gh release view "$tag" >/dev/null 2>&1; then build=false; fi
+          if [ "$channel" = nightly ] && [ "$schedule" = "17 */6 * * *" ]; then build=false; fi
+          printf 'version=%s\ntag=%s\nbuild=%s\n' "$version" "$tag" "$build" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        if: steps.plan.outputs.build == 'true'
+        with:
+          node-version: 26
+
+      - name: Build
+        if: steps.plan.outputs.build == 'true'
+        run: |
+          npm install --global pnpm@12
+          scripts/build.sh "${{ steps.plan.outputs.version }}"
+
+      - name: Publish
+        if: steps.plan.outputs.build == 'true'
+        run: |
+          version="${{ steps.plan.outputs.version }}"
+          kind=--latest
+          if [ "${{ matrix.channel }}" = nightly ]; then kind=--prerelease; fi
+          gh release create "${{ steps.plan.outputs.tag }}" release/voice-companion.zip "$kind" \
+            --target "$GITHUB_SHA" \
+            --title "$(cat VERSION) for T3 Code $version" \
+            --notes "Unofficial custom frontend for T3 Code **$version**. Download \`voice-companion.zip\`, unzip it, then choose the folder in **View → Use Custom Frontend…**. The README has the details."
+
+      - name: Remove old nightly downloads
+        if: steps.plan.outputs.build == 'true' && matrix.channel == 'nightly'
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease)] | sort_by(.createdAt) | reverse | .[3:][].tagName' |
+            while read -r old; do gh release delete "$old" --yes --cleanup-tag; done
+
+      - name: Report a version that does not build
+        if: failure() && steps.plan.outputs.build == 'true'
+        run: |
+          title="Does not build for T3 Code ${{ steps.plan.outputs.version }}"
+          if [ -z "$(gh issue list --state all --search "in:title \"$title\"" --json number --jq '.[].number')" ]; then
+            gh issue create --title "$title" \
+              --body "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi

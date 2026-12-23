@@ -1,0 +1,302 @@
+diff --git a/apps/web/src/AppRoot.tsx b/apps/web/src/AppRoot.tsx
+index 2c3f671e..0e5aedb7 100644
+--- a/apps/web/src/AppRoot.tsx
++++ b/apps/web/src/AppRoot.tsx
+@@ -17,6 +17,7 @@ import { appAtomRegistry } from "./rpc/atomRegistry";
+ import { ElectronBrowserHost } from "./browser/ElectronBrowserHost";
+ import { QuitHoldOverlay } from "./components/QuitHoldOverlay";
+ import { I18nProvider } from "./i18n/I18nProvider";
++import { VoiceRoot } from "./omnio-voice/components/VoiceRoot";
+ import { AppAtomRegistryProvider } from "./rpc/atomRegistry";
+ import type { AppRouter } from "./router";
+ 
+@@ -49,6 +50,7 @@ export function AppRoot({ router }: { readonly router: AppRouter }) {
+         <AppNotifications router={router} />
+         <RouterProvider router={router} />
+         <ElectronBrowserHost />
++        <VoiceRoot router={router} />
+         <QuitHoldOverlay />
+       </AppAtomRegistryProvider>
+     </I18nProvider>
+diff --git a/apps/web/src/closedViewStore.ts b/apps/web/src/closedViewStore.ts
+index a71e597a..a9c63194 100644
+--- a/apps/web/src/closedViewStore.ts
++++ b/apps/web/src/closedViewStore.ts
+@@ -66,6 +66,7 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
+     case "files":
+     case "pull-requests":
+     case "subagents":
++    case "voice-transcript":
+       return surface.id === surface.kind;
+     case "preview":
+       return surface.resourceId === null || typeof surface.resourceId === "string";
+diff --git a/apps/web/src/components/AppSidebarLayout.tsx b/apps/web/src/components/AppSidebarLayout.tsx
+index 49ecf3c0..2ac0ad0c 100644
+--- a/apps/web/src/components/AppSidebarLayout.tsx
++++ b/apps/web/src/components/AppSidebarLayout.tsx
+@@ -68,6 +68,11 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
+ import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
+ import { resolveThreadRouteRef } from "../threadRoutes";
+ import { SharedTooltipTrigger } from "./ui/shared-tooltip";
++import {
++  useVoiceOutsideChat,
++  VOICE_TITLEBAR_BUTTON_SPACE,
++  VoiceTitlebarButton,
++} from "../omnio-voice/components/VoiceSidebarPanel";
+ 
+ const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
+ 
+@@ -416,6 +421,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
+           side="bottom"
+         />
+       ) : null}
++      {showSidebar && isSidebarVisible ? null : <VoiceTitlebarButton />}
+     </div>
+   );
+ }
+@@ -468,7 +474,9 @@ export function AppSidebarLayout({
+       ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
+       : {}
+   ) as CSSProperties;
++  const voiceOutsideChat = useVoiceOutsideChat();
+   const sidebarProviderStyle = {
++    ...(voiceOutsideChat ? { "--voice-button-space": VOICE_TITLEBAR_BUTTON_SPACE } : {}),
+     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
+     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
+     ...windowControlsInsetStyle,
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index e80646c8..b13f614e 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -348,6 +348,8 @@ import {
+ } from "../state/entities";
+ import { useEnvironmentShellHasSnapshot } from "../state/shell";
+ import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
++import { VoiceCard } from "../omnio-voice/components/VoiceCard";
++import { lastMessagesForVoice, useReportActiveChat } from "../omnio-voice/voiceStore";
+ import {
+   buildComposerPromptHistoryEntries,
+   type ComposerPromptHistory,
+@@ -3681,6 +3683,44 @@ export default function ChatView(props: ChatViewProps) {
+   };
+   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
+   const onComposerSendStable = useStableCallback(onSend);
++
++  const voiceThreadId = activeThreadId ? String(activeThreadId) : null;
++  // Only the main view's chat reports itself to voice; see useReportActiveChat.
++  const isMainView = !backgroundThread && !embedded && !poppedOut;
++  useReportActiveChat(
++    isMainView
++      ? {
++          threadRef: activeThreadRef,
++          threadId: voiceThreadId,
++          threadTitle: activeThread?.title ?? null,
++          isDraft: isLocalDraftThread,
++          projectTitle: activeProject?.title ?? null,
++          projectCwd: activeThread?.worktreePath ?? activeProject?.workspaceRoot ?? null,
++          branch: activeThread?.branch ?? draftThread?.branch ?? null,
++          provider: selectedProvider ?? reportedModelSelection?.instanceId ?? null,
++          model: reportedModelSelection?.model ?? null,
++          phase,
++          recentMessages: lastMessagesForVoice(serverProjection?.messages ?? []),
++        }
++      : null,
++    {
++      sendDraft: async (prompt: string) => {
++        const sendContext = composerRef.current?.getSendContext();
++        if (!sendContext) throw new Error("Composer is not ready yet.");
++        // Sending clears the composer, so never do it over something the user is writing.
++        if (sendContext.prompt.trim().length > 0) {
++          throw new Error(
++            "This new chat has unsent typed text. Ask the user to send or clear it first.",
++          );
++        }
++        await onComposerSendStable(undefined, "steer", "foreground", undefined, {
++          prompt,
++          sendContext: { ...sendContext, prompt },
++        });
++      },
++      getModelSelection: () => composerRef.current?.getSendContext().selectedModelSelection ?? null,
++    },
++  );
+   const sendPreviewAnnotation = (
+     annotation: PreviewAnnotationPayload,
+     image: ComposerImageAttachment | null,
+@@ -4405,6 +4445,13 @@ export default function ChatView(props: ChatViewProps) {
+                         : undefined
+                     }
+                   >
++                    {isMainView || (embedded && activeThread?.lineage.sideChat === true) ? (
++                      <VoiceCard
++                        surface={isMainView ? "chat" : "side-chat"}
++                        threadId={voiceThreadId}
++                        isScrolledUp={showScrollToBottom}
++                      />
++                    ) : null}
+                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                     <div className="relative">
+                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 137ab003..4cf6d816 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -44,6 +44,7 @@ import {
+ } from "@dnd-kit/sortable";
+ import { CSS } from "@dnd-kit/utilities";
+ import {
++  AudioLines,
+   Bot,
+   CircleDotIcon,
+   Smartphone,
+@@ -666,6 +667,8 @@ function surfaceTitle(
+   switch (surface.kind) {
+     case "diff":
+       return resolve(msg("Diff"));
++    case "voice-transcript":
++      return "Voice transcript";
+     case "files":
+       return resolve(msg("Files"));
+     case "file":
+@@ -762,6 +765,8 @@ function SurfaceIcon({
+       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
+     case "diff":
+       return <FileDiff className="size-3 shrink-0" />;
++    case "voice-transcript":
++      return <AudioLines className="size-3 shrink-0" />;
+     case "files":
+       return <Files className="size-3 shrink-0" />;
+     case "file":
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 19ca739e..28c82fa4 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -190,6 +190,7 @@ import {
+   useAttachmentUploadStore,
+ } from "../../lib/attachmentUploadQueue";
+ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
++import { VoiceButton } from "../../omnio-voice/components/VoiceButton";
+ import { useDictationShortcut } from "../../speech/useDictationShortcut";
+ import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
+ import {
+@@ -5343,6 +5344,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
+                   >
+                     {speechControls}
++                    <VoiceButton
++                      hasText={hasMessageToSend}
++                      sideChatId={
++                        activeThread?.lineage.sideChat === true ? String(activeThread.id) : null
++                      }
++                    />
+                     <VoiceInputSetup
+                       environmentId={speechInput.transcriptionEnvironmentId}
+                       open={speechInput.setup.open}
+diff --git a/apps/web/src/components/chat/MessagesTimeline.tsx b/apps/web/src/components/chat/MessagesTimeline.tsx
+index f496f184..292adf71 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -150,6 +150,8 @@ import {
+ } from "./TimelineWorkGroupRows";
+ import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
+ import { UserMessageRow } from "./TimelineUserMessageRow";
++import { VoiceMessageRow } from "../../omnio-voice/components/VoiceMessageRow";
++import { isVoiceMessage } from "../../omnio-voice/voiceMessage";
+ import {
+   AssistantTimelineRow,
+   AssistantMetaTimelineRow,
+@@ -2222,7 +2224,13 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
+       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
+       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
+       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
+-      {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
++      {row.kind === "message" && row.message.role === "user" ? (
++        isVoiceMessage(row.message.text) ? (
++          <VoiceMessageRow text={row.message.text} />
++        ) : (
++          <UserMessageRow row={row} />
++        )
++      ) : null}
+       {row.kind === "message" && row.message.role === "assistant" ? (
+         <AssistantTimelineRow row={row} />
+       ) : null}
+diff --git a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+index c22532ac..d532254f 100644
+--- a/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
++++ b/apps/web/src/components/chat/RightPanelSurfaceContent.tsx
+@@ -16,6 +16,7 @@ import { lazy, Suspense } from "react";
+ import { LinkedThreadPane } from "./LinkedThreadPane";
+ import SideThreadPane from "./SideThreadPane";
+ import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
++import { VoiceTranscriptPanel } from "../../omnio-voice/components/VoiceTranscriptPanel";
+ import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
+ import type { ShortcutMatchContext } from "../../keybindings";
+ import { trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
+@@ -133,6 +134,8 @@ export function RightPanelSurfaceContent(props: {
+           surface={surface}
+         />
+       );
++    case "voice-transcript":
++      return <VoiceTranscriptPanel />;
+     case "diff":
+       return (
+         <Suspense fallback={null}>
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+index 28c7d064..dd67cb7e 100644
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -45,6 +45,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
+ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+ import { observeResize } from "~/lib/observeResize";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { VoiceSidebarPanel } from "../../omnio-voice/components/VoiceSidebarPanel";
+ 
+ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
+   isElectron,
+@@ -342,6 +343,7 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
+         <SidebarProviderUpdatePill />
+         <SidebarUpdateArchitectureWarning />
++        <VoiceSidebarPanel />
+       </div>
+       <div className={cn(isElectron && "drag-region")}>
+         <SidebarUtilityMenu />
+diff --git a/apps/web/src/rightPanelStore.ts b/apps/web/src/rightPanelStore.ts
+index 9bc07ae9..f7152bec 100644
+--- a/apps/web/src/rightPanelStore.ts
++++ b/apps/web/src/rightPanelStore.ts
+@@ -33,6 +33,7 @@ const RIGHT_PANEL_KINDS = [
+   "thread",
+   "linked-thread",
+   "workflow-run",
++  "voice-transcript",
+ ] as const;
+ export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
+ 
+@@ -60,6 +61,7 @@ export type RightPanelSurface =
+       splitDirection?: "horizontal" | "vertical";
+     }
+   | { id: "diff"; kind: "diff" }
++  | { id: "voice-transcript"; kind: "voice-transcript" }
+   | {
+       id: "files";
+       kind: "files";
+@@ -361,6 +363,8 @@ const singletonSurface = (
+       return { id: "subagents", kind };
+     case "device":
+       return { id: "device", kind };
++    case "voice-transcript":
++      return { id: "voice-transcript", kind };
+   }
+ };
+ 
+diff --git a/apps/web/src/workspaceTitlebar.ts b/apps/web/src/workspaceTitlebar.ts
+index e8362c92..92659e1a 100644
+--- a/apps/web/src/workspaceTitlebar.ts
++++ b/apps/web/src/workspaceTitlebar.ts
+@@ -1,4 +1,5 @@
+ // Match the sidebar gap during a drag, before pointer-up commits its visibility.
+ // A macOS thread pop-out has no sidebar, so its title bar starts after the native window buttons.
++// --voice-button-space: room for the voice call button beside the sidebar toggle.
+ export const COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS =
+-  "[[data-popout-window-buttons]_&]:pl-[var(--desktop-window-controls-inset,90px)] [[data-sidebar-state=collapsed]:not([data-sidebar-drag-state=expanded])_&]:pl-[var(--workspace-titlebar-content-left)] [[data-sidebar-drag-state=collapsed]_&]:pl-[var(--workspace-titlebar-content-left)] max-md:[[data-sidebar-state=expanded]_&]:pl-[var(--workspace-titlebar-content-left)] [[data-sidebar-drag-state]_&]:transition-none!";
++  "[[data-popout-window-buttons]_&]:pl-[var(--desktop-window-controls-inset,90px)] [[data-sidebar-state=collapsed]:not([data-sidebar-drag-state=expanded])_&]:pl-[calc(var(--workspace-titlebar-content-left)+var(--voice-button-space,0px))] [[data-sidebar-drag-state=collapsed]_&]:pl-[calc(var(--workspace-titlebar-content-left)+var(--voice-button-space,0px))] max-md:[[data-sidebar-state=expanded]_&]:pl-[calc(var(--workspace-titlebar-content-left)+var(--voice-button-space,0px))] [[data-sidebar-drag-state]_&]:transition-none!";
