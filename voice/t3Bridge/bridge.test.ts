@@ -1,5 +1,4 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -43,7 +42,7 @@ import { useVoiceStore, type ActiveChat, type BoundChat } from "../voiceStore";
 import { runTool } from "./tools";
 import { watchT3 } from "./watch";
 
-const ref = (id: string) => scopeThreadRef(EnvironmentId.make("env"), ThreadId.make(id));
+const ref = (id: string) => scopeThreadRef("env" as never, id as never);
 const run = (runId: string, status: string) => ({
   runId,
   status,

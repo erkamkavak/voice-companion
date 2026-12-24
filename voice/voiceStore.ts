@@ -1,10 +1,10 @@
-import type { ModelSelection, ScopedThreadRef } from "@t3tools/contracts";
 import { useEffect } from "react";
 import { create } from "zustand";
 
 import { randomUUID } from "../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import type { OmnioConnectionStatus } from "./omnioClient";
+import type { ModelSelection, ScopedThreadRef } from "./t3Bridge/t3Types";
 import type { VoiceController } from "./voiceController";
 
 // ── State ────────────────────────────────────────────────────────────────────────────────────────

@@ -18,7 +18,6 @@ vi.mock(import("../../components/Sidebar"), () => ({
 }));
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { AppSidebarLayout } from "../../components/AppSidebarLayout";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -31,7 +30,7 @@ import {
   type ActiveChat,
 } from "../voiceStore";
 
-const OTHER_REF = scopeThreadRef(EnvironmentId.make("env"), ThreadId.make("other"));
+const OTHER_REF = scopeThreadRef("env" as never, "other" as never);
 const actions = {
   openBoundChat: vi.fn(),
   moveToActiveChat: vi.fn(),

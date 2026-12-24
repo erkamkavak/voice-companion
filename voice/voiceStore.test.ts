@@ -1,5 +1,4 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { useRightPanelStore } from "../rightPanelStore";
@@ -17,8 +16,8 @@ import {
 } from "./voiceStore";
 
 const store = () => useVoiceStore.getState();
-const env = EnvironmentId.make("env");
-const ref = (id: string) => scopeThreadRef(env, ThreadId.make(id));
+const env = "env" as never;
+const ref = (id: string) => scopeThreadRef(env, id as never);
 const chat = (id: string, parentThreadId: string | null = null) => ({
   threadRef: ref(id),
   threadId: id,
@@ -78,7 +77,7 @@ describe("where the call shows", () => {
     view("main");
     bindVoiceTo(chat("side", "main"));
     expect(getVoicePlacement()).toBe("elsewhere");
-    useRightPanelStore.getState().openThread(ref("main"), ThreadId.make("side"));
+    useRightPanelStore.getState().openThread(ref("main"), "side" as never);
     expect(getVoicePlacement()).toBe("side-chat");
     useRightPanelStore.getState().close(ref("main"));
     expect(getVoicePlacement()).toBe("elsewhere");

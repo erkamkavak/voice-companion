@@ -65,7 +65,7 @@ index 49ecf3c0..2ac0ad0c 100644
      "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
      ...windowControlsInsetStyle,
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index e80646c8..4f1fb40a 100644
+index e80646c8..e9507315 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -348,6 +348,8 @@ import {
@@ -127,20 +127,20 @@ index e80646c8..4f1fb40a 100644
    const sendPreviewAnnotation = (
      annotation: PreviewAnnotationPayload,
      image: ComposerImageAttachment | null,
-@@ -4405,6 +4450,13 @@ export default function ChatView(props: ChatViewProps) {
-                         : undefined
-                     }
+@@ -4407,6 +4452,13 @@ export default function ChatView(props: ChatViewProps) {
                    >
-+                    {isMainView || (embedded && activeThread?.lineage.sideChat === true) ? (
-+                      <VoiceCard
-+                        surface={isMainView ? "chat" : "side-chat"}
-+                        threadId={voiceThreadId}
-+                        isScrolledUp={showScrollToBottom}
-+                      />
-+                    ) : null}
                      <ChildThreadApprovals threadRef={activeThreadRef} />
                      <div className="relative">
++                      {isMainView || (embedded && activeThread?.lineage.sideChat === true) ? (
++                        <VoiceCard
++                          surface={isMainView ? "chat" : "side-chat"}
++                          threadId={voiceThreadId}
++                          isScrolledUp={showScrollToBottom}
++                        />
++                      ) : null}
                        <ComposerSurface.Shell contextRow={showComposerContextStrip}>
+                         <ComposerSurface.Host
+                           inert={queuedRunEdit.isSaving}
 diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
 index 137ab003..4cf6d816 100644
 --- a/apps/web/src/components/RightPanelTabs.tsx

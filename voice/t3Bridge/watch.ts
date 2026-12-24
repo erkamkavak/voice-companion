@@ -1,5 +1,4 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 
 import {
@@ -24,6 +23,7 @@ import {
   type VisibleThread,
 } from "./chats";
 import { buildState, fitEventJson, type StateName } from "./state";
+import type { ScopedThreadRef } from "./t3Types";
 
 /** Enough to announce another chat's result; read_thread has the rest. */
 const MAX_OTHER_CHAT_ANSWER_CHARS = 700;

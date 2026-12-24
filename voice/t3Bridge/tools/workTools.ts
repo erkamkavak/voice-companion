@@ -1,9 +1,8 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { CommandId, type RuntimeMode, type ScopedThreadRef } from "@t3tools/contracts";
 
 import { useComposerDraftStore } from "../../../composerDraftStore";
-import { newMessageId, newThreadId, randomUUID } from "../../../lib/utils";
+import { newMessageId, newThreadId } from "../../../lib/utils";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { threadEnvironment } from "../../../state/threads";
 import { formatVoiceMessage } from "../../voiceMessage";
@@ -21,6 +20,7 @@ import {
   requireCurrentThread,
   type VisibleThread,
 } from "../chats";
+import type { RuntimeMode, ScopedThreadRef } from "../t3Types";
 import { requiredText, textArg, type ToolArgs, type VoiceTool } from "./tool";
 
 /**
@@ -208,7 +208,6 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
       const fork = await runAtomCommand(appAtomRegistry, threadEnvironment.forkSideChat, {
         environmentId,
         input: {
-          commandId: CommandId.make(randomUUID()),
           sourceThreadId: source.id,
           targetThreadId: sideThreadId,
           title,

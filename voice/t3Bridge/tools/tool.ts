@@ -1,7 +1,6 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
-
 import type { AppRouter } from "../../../router";
 import type { BoundChat } from "../../voiceStore";
+import type { ScopedThreadRef } from "../t3Types";
 
 /**
  * What tools need from the call they run in. A slow tool can outlive its call, so everything that

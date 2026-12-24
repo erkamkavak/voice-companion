@@ -32,7 +32,15 @@ cp -R "$root/voice" apps/web/src/omnio-voice
 node "$root/scripts/brand.mjs" "$src"
 
 pnpm install --frozen-lockfile
-./node_modules/.bin/effect-tsgo tsc --noEmit -p apps/web/tsconfig.json
+
+# T3 nightlies can have type errors of their own in packages/, which voice never changes. Those are
+# shown but do not stop the build; any other error, or a type-check that did not run, does.
+if ! types="$(./node_modules/.bin/effect-tsgo tsc --noEmit -p apps/web/tsconfig.json 2>&1)"; then
+  echo "$types"
+  grep -q "^packages/.*error TS" <<<"$types" || exit 1
+  if grep "error" <<<"$types" | grep -qv "^packages/"; then exit 1; fi
+fi
+
 (
   cd apps/web
   ../../node_modules/.bin/vp test run --project unit src/omnio-voice

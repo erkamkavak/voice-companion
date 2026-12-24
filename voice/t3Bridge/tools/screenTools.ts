@@ -1,5 +1,4 @@
 import { executeAtomQuery, runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { openUrlInPreview } from "../../../browser/openFileInPreview";
 import { useDiffPanelStore } from "../../../diffPanelStore";
@@ -17,6 +16,7 @@ import {
   getViewedThreadRef,
   workspaceFolderOf,
 } from "../chats";
+import type { ScopedThreadRef } from "../t3Types";
 import { countArg, requiredText, textArg, type VoiceTool } from "./tool";
 
 const DEFAULT_SNIPPET_LINES = 120;

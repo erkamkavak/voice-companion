@@ -3,7 +3,6 @@ import {
   resolveThreadListRowStatus,
   threadHasUnseenCompletion,
 } from "@t3tools/client-runtime/state/thread-list";
-import { isListedThreadLineage, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -20,6 +19,7 @@ import {
 } from "../../threadRoutes";
 import { useUiStateStore } from "../../uiStateStore";
 import { useVoiceStore, type BoundChat, type ActiveChat } from "../voiceStore";
+import type { ScopedThreadRef } from "./t3Types";
 
 // Reads T3 Code's chats and projects. Nothing here changes a chat.
 
@@ -42,13 +42,16 @@ export function listVisibleThreads() {
  * The sidebar's thread list plus side chats, which the user works in a lot. Subagents and workflow
  * steps stay hidden: the agent that spawned them reports their results.
  */
-function isVoiceListedThread(lineage: Parameters<typeof isListedThreadLineage>[0]): boolean {
+function isVoiceListedThread(lineage: {
+  readonly parentThreadId: string | null;
+  readonly relationshipToParent: string | null;
+  readonly sideChat?: boolean | undefined;
+  readonly workflowStep?: boolean | undefined;
+}): boolean {
   return (
-    isListedThreadLineage(lineage) ||
-    (lineage.sideChat === true &&
-      lineage.relationshipToParent !== "subagent" &&
-      lineage.workflowStep !== true &&
-      lineage.parentThreadId !== null)
+    lineage.relationshipToParent !== "subagent" &&
+    lineage.workflowStep !== true &&
+    (lineage.sideChat !== true || lineage.parentThreadId !== null)
   );
 }
 
