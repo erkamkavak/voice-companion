@@ -191,7 +191,7 @@ export class OmnioVoiceClient {
     this.ws = ws;
     if (config.connectTimeoutMs !== undefined) {
       this.connectTimer = setTimeout(
-        () => this.end("Could not reach Soniox. Press Continue to try again.", true),
+        () => this.end("Could not reach Soniox. Check your connection and try again.", true),
         config.connectTimeoutMs,
       );
     }
@@ -275,6 +275,8 @@ export class OmnioVoiceClient {
         if (this.interactionId) {
           this.callbacks.onInteractionReady?.(this.interactionId);
         }
+        // The callback may hang up, when this came too late to turn the microphone on.
+        if (this.closed) return;
         if (typeof msg.output_sample_rate === "number") {
           this.player?.setSampleRate(msg.output_sample_rate);
         }

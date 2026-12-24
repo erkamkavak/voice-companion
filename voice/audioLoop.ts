@@ -49,19 +49,27 @@ export async function startMicStreamer(input: {
     },
   });
 
-  const ctx = new AudioContext();
+  let ctx: AudioContext | null = null;
   try {
+    ctx = new AudioContext();
     if (ctx.state === "suspended") {
       await ctx.resume();
     }
     await ctx.audioWorklet.addModule(workletUrl);
+    return captureStream(ctx, stream, input);
   } catch (error) {
-    // Never leave the microphone open when setup fails.
+    // Never leave the microphone open when any part of the setup fails.
     for (const track of stream.getTracks()) track.stop();
-    void ctx.close();
+    void ctx?.close();
     throw error;
   }
+}
 
+function captureStream(
+  ctx: AudioContext,
+  stream: MediaStream,
+  input: Parameters<typeof startMicStreamer>[0],
+): MicStreamer {
   const source = ctx.createMediaStreamSource(stream);
   const worklet = new AudioWorkletNode(ctx, "t3-pcm-capture", {
     numberOfInputs: 1,

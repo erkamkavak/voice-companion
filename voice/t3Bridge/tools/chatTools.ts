@@ -3,13 +3,15 @@ import {
   resolveBackgroundThreadRunStatus,
 } from "../../../components/backgroundThreadAnnouncement";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../../rightPanelStore";
-import { addAction, activeThreadId, bindVoiceTo, useVoiceStore } from "../../voiceStore";
+import { activeThreadId, useVoiceStore } from "../../voiceStore";
 import {
   findCurrentThread,
   findProject,
   findThread,
+  findThreadById,
   formatActivityLabel,
   getActiveBoundChat,
+  getCurrentActiveChat,
   getLastAnswer,
   getRecentMessages,
   isSideChat,
@@ -56,12 +58,12 @@ export const chatTools: Readonly<Record<string, VoiceTool>> = {
       },
     },
     required: ["target"],
-    run: async (args, { router }) => {
+    run: async (args, { router, moveVoice }) => {
       const target = requiredText(args, "target");
       const keyword = target.toLowerCase();
 
       if (["main", "unbound", "none"].includes(keyword)) {
-        bindVoiceTo(null);
+        moveVoice(null);
         return { mode: "main", bound_chat: null };
       }
 
@@ -69,7 +71,7 @@ export const chatTools: Readonly<Record<string, VoiceTool>> = {
         const chat = getActiveBoundChat();
         if (!chat) throw new Error("No chat is currently open on screen.");
         if (chat.threadRef) await waitForMessages(chat.threadRef, SWITCH_WAIT_MS);
-        bindVoiceTo(chat);
+        moveVoice(chat);
         return { mode: "chat_bound", bound_chat: describeBoundChat() };
       }
 
@@ -81,7 +83,7 @@ export const chatTools: Readonly<Record<string, VoiceTool>> = {
       }
       const focusUi = args.focus_ui !== false;
       await waitForMessages(refOf(thread), SWITCH_WAIT_MS);
-      bindVoiceTo(toBoundChat(thread));
+      moveVoice(toBoundChat(thread));
       if (focusUi) await openThread(router, thread);
       return { mode: "chat_bound", focused_ui: focusUi, bound_chat: describeBoundChat() };
     },
@@ -94,7 +96,7 @@ export const chatTools: Readonly<Record<string, VoiceTool>> = {
       thread_id: { type: "string", description: "The thread ID or title to open." },
     },
     required: ["thread_id"],
-    run: async (args, { router }) => {
+    run: async (args, { router, addAction }) => {
       const thread = requireThread(textArg(args.thread_id));
       await openThread(router, thread);
       addAction(`Focused ${thread.title}`);
@@ -127,11 +129,12 @@ export const chatTools: Readonly<Record<string, VoiceTool>> = {
       const query = textArg(args.thread_id);
       const maxMessages = Math.min(20, countArg(args.max_messages) ?? 10);
       const wantsViewed = ["viewed", "current"].includes(query.toLowerCase());
-      const { activeChat } = useVoiceStore.getState();
+      const activeChat =
+        query === "" ? getCurrentActiveChat() : useVoiceStore.getState().activeChat;
 
-      const threadQuery = wantsViewed ? (activeChat?.threadId ?? "") : query;
-      const thread =
-        threadQuery || wantsViewed ? findThread(threadQuery) : findCurrentThread(router);
+      let thread = findCurrentThread(router);
+      if (wantsViewed) thread = findThreadById(activeChat?.threadId ?? "");
+      else if (query) thread = findThread(query);
       if (!thread) {
         // A draft is not on the server yet, but it can be on screen.
         if (activeChat && (!query || wantsViewed || activeChat.threadId === query)) {

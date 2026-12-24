@@ -17,7 +17,11 @@ vi.mock(import("../../components/Sidebar"), () => ({
   )) as never,
 }));
 
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+
 import { AppSidebarLayout } from "../../components/AppSidebarLayout";
+import { useRightPanelStore } from "../../rightPanelStore";
 import {
   clearCall,
   markCallStarted,
@@ -27,6 +31,7 @@ import {
   type ActiveChat,
 } from "../voiceStore";
 
+const OTHER_REF = scopeThreadRef(EnvironmentId.make("env"), ThreadId.make("other"));
 const actions = {
   openBoundChat: vi.fn(),
   moveToActiveChat: vi.fn(),
@@ -164,5 +169,20 @@ describe("a call that belongs to no chat on screen", () => {
     expect(call.element().textContent).toMatch(/Mic off.*microphone is off/);
     await call.getByRole("button", { name: "Unmute microphone" }).click();
     expect(actions.toggleMute).toHaveBeenCalledOnce();
+  });
+
+  it("shows the call when the maximized right panel covers its chat", async () => {
+    useVoiceStore.setState({
+      activeChat: { threadId: "other", threadRef: OTHER_REF } as ActiveChat,
+    });
+    await using screen = await renderApp();
+    const call = screen.getByRole("region", { name: "Voice call" });
+    expect(call.elements()).toHaveLength(0);
+    useRightPanelStore.getState().open(OTHER_REF, "diff");
+    useRightPanelStore.getState().setMaximized(OTHER_REF, true);
+    await expect.element(call.getByRole("button", { name: "End voice call" })).toBeVisible();
+    await expect.element(call.getByRole("button", { name: "Go back" })).toBeVisible();
+    expect(call.getByRole("button", { name: "Move here" }).elements()).toHaveLength(0);
+    useRightPanelStore.getState().close(OTHER_REF);
   });
 });

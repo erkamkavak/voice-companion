@@ -1,3 +1,4 @@
+import { useRightPanelStore } from "../rightPanelStore";
 import type { AppRouter } from "../router";
 import { OmnioVoiceClient, type OmnioConnectionStatus } from "./omnioClient";
 import { isReconnectExpired, nextReconnectDelay, noteDrop, type ReconnectState } from "./reconnect";
@@ -13,6 +14,7 @@ import { findBoundChat, getActiveBoundChat, openChat } from "./t3Bridge/chats";
 import { OMNIO_INSTRUCTIONS } from "./t3Bridge/prompt";
 import { buildRecognitionTerms, buildState, fitEventJson } from "./t3Bridge/state";
 import { OMNIO_TOOLS, runTool } from "./t3Bridge/tools";
+import type { ToolHost } from "./t3Bridge/tools/tool";
 import { watchT3, type T3Watcher } from "./t3Bridge/watch";
 import {
   activeThreadId,
@@ -20,9 +22,11 @@ import {
   addUserMessage,
   bindVoiceTo,
   clearCall,
+  getVoicePlacement,
   isLive,
   markCallEnded,
   markCallStarted,
+  readLastCall,
   removeSpokenText,
   sealSpokenText,
   updateSpokenText,
@@ -31,6 +35,7 @@ import {
 } from "./voiceStore";
 
 const CONNECT_TIMEOUT_MS = 15_000;
+const DROPPED = "The connection dropped. Press Continue to pick it up again.";
 /** Soniox accepts 20 events a minute; leave room for new ones after a reconnect. */
 const MAX_PENDING_EVENTS = 10;
 
@@ -40,6 +45,8 @@ const MAX_PENDING_EVENTS = 10;
  */
 interface Call {
   readonly settings: VoiceSettings;
+  /** Put back when this call never gets through. */
+  readonly previous: ReturnType<typeof readLastCall>;
   client: OmnioVoiceClient | null;
   watcher: T3Watcher | null;
   /** When the current connection came up; null while connecting. */
@@ -102,8 +109,13 @@ export class VoiceController {
     }
 
     this.stop();
-    if (resumeId) sealSpokenText();
-    else clearCall();
+    const previous = readLastCall();
+    if (resumeId) {
+      sealSpokenText();
+    } else {
+      clearCall();
+      useVoiceStore.setState({ lastInteractionId: null });
+    }
     useVoiceStore.setState({
       status: "connecting",
       error: null,
@@ -112,6 +124,7 @@ export class VoiceController {
     });
     const call: Call = {
       settings,
+      previous,
       client: null,
       watcher: null,
       readyAt: null,
@@ -146,22 +159,27 @@ export class VoiceController {
       muted: false,
       hearing: "",
     });
-    markCallEnded();
-    saveCurrentCall();
+    if (wasReady(call)) {
+      markCallEnded();
+      saveCurrentCall();
+    } else {
+      useVoiceStore.setState(call.previous);
+    }
   }
 
   // ── Connection ─────────────────────────────────────────────────────────────────────────────────
 
   private async connect(call: Call, resumeId: string | null): Promise<void> {
+    const waitingSince = { droppedAt: call.drop?.droppedAt ?? Date.now() };
     const client = new OmnioVoiceClient({
       onStatusChange: (status, detail, canRetry) => {
         if (this.call !== call || call.client !== client) return;
         this.onConnectionStatus(call, status, detail, canRetry);
       },
       onInteractionReady: (interactionId) => {
-        useVoiceStore.setState({ lastInteractionId: interactionId });
-        saveLastInteractionId(boundThreadId(), interactionId);
-        saveCurrentCall();
+        // The computer slept meanwhile: do not turn the microphone on with nobody there.
+        if (isReconnectExpired(waitingSince, Date.now())) this.endCall(DROPPED);
+        else useVoiceStore.setState({ lastInteractionId: interactionId });
       },
       onUserHearing: (hearing) => useVoiceStore.setState({ hearing }),
       onUserInput: (text) => {
@@ -173,12 +191,7 @@ export class VoiceController {
       onSpeakingChange: (speaking) => {
         if (this.call === call) useVoiceStore.setState({ speaking });
       },
-      onToolCall: (name, args) =>
-        runTool(name, args, {
-          router: this.router,
-          watchSideChat: (ref, title) => call.watcher?.watchSideChat(ref, title),
-          mute: () => this.setMuted(true),
-        }),
+      onToolCall: (name, args) => runTool(name, args, this.toolHost(call)),
       onUndeliveredToolResult: (name, result) => {
         // Omnio sees a call without a result as cancelled and would send the same work again.
         this.sendEvent(
@@ -235,11 +248,17 @@ export class VoiceController {
   }
 
   private onReady(call: Call): void {
+    // Slept while the microphone was opening. A first call may wait longer, for the permission.
+    if (call.drop && isReconnectExpired(call.drop, Date.now())) {
+      this.endCall(DROPPED);
+      return;
+    }
     call.readyAt = Date.now();
     useVoiceStore.setState({ status: "ready", error: null });
     // The same call goes on after a reconnect, so its timer does too.
     if (call.drop) addAction("Reconnected");
     else markCallStarted();
+    saveCurrentCall();
     // State sent while the socket was still opening was dropped; send all of it again.
     call.watcher?.resendState();
     for (const content of call.pendingEvents) call.client?.sendEvent("system", content);
@@ -250,7 +269,7 @@ export class VoiceController {
   private scheduleReconnect(call: Call, detail: string | undefined): boolean {
     const resumeId = useVoiceStore.getState().lastInteractionId;
     // Only a call that was up; a first connection that fails is shown to the user.
-    if (!resumeId || (call.readyAt === null && call.drop === null)) return false;
+    if (!resumeId || !wasReady(call)) return false;
     const now = Date.now();
     const drop = noteDrop(call.drop, call.readyAt, now);
     const delay = nextReconnectDelay(drop, now);
@@ -264,7 +283,7 @@ export class VoiceController {
       call.retryTimer = null;
       if (isReconnectExpired(drop, Date.now())) {
         // The computer slept: do not turn the microphone back on by itself.
-        this.endCall(detail ?? "The connection dropped. Press Continue to pick it up again.");
+        this.endCall(detail ?? DROPPED);
       } else {
         void this.connect(call, resumeId);
       }
@@ -279,6 +298,27 @@ export class VoiceController {
     } else {
       call.pendingEvents = [...call.pendingEvents, content].slice(-MAX_PENDING_EVENTS);
     }
+  }
+
+  /** What a tool may do to its own call. It can finish after the call, or during the next one. */
+  private toolHost(call: Call): ToolHost {
+    const isOver = () => this.call !== call;
+    return {
+      router: this.router,
+      moveVoice: (chat, label) => {
+        if (isOver()) throw new Error("The call is over.");
+        bindVoiceTo(chat, label);
+      },
+      addAction: (text) => {
+        if (!isOver()) addAction(text);
+      },
+      watchSideChat: (ref, title) => {
+        if (!isOver()) call.watcher?.watchSideChat(ref, title);
+      },
+      mute: () => {
+        if (!isOver()) this.setMuted(true);
+      },
+    };
   }
 
   // ── During a call ──────────────────────────────────────────────────────────────────────────────
@@ -325,8 +365,12 @@ export class VoiceController {
 
   /** Shows the chat voice is on. */
   openBoundChat(): void {
-    const chat = useVoiceStore.getState().boundChat;
-    if (chat) void openChat(this.router, chat);
+    const { boundChat, activeChat } = useVoiceStore.getState();
+    if (getVoicePlacement() === "behind-panel" && activeChat?.threadRef) {
+      useRightPanelStore.getState().setMaximized(activeChat.threadRef, false);
+    } else if (boundChat) {
+      void openChat(this.router, boundChat);
+    }
   }
 
   private moveCall(call: Call, chat: BoundChat | null): void {
@@ -346,6 +390,11 @@ export class VoiceController {
   }
 }
 
+/** Whether the call got through at least once. */
+function wasReady(call: Call): boolean {
+  return call.readyAt !== null || call.drop !== null;
+}
+
 function boundThreadId(): string | null {
   return useVoiceStore.getState().boundChat?.threadId ?? null;
 }
@@ -357,6 +406,7 @@ function boundThreadId(): string | null {
 function saveCurrentCall(): void {
   const { lastInteractionId, endedAt, durationSec, messages } = useVoiceStore.getState();
   if (!lastInteractionId) return;
+  saveLastInteractionId(boundThreadId(), lastInteractionId);
   saveCall(boundThreadId(), {
     interactionId: lastInteractionId,
     endedAt: endedAt ?? Date.now(),

@@ -3,15 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { render } from "../../test/render";
 import { BackgroundThreadContext } from "../components/chat/backgroundThread";
 import type { AppRouter } from "../router";
+import type { ToolHost } from "./t3Bridge/tools/tool";
 
 const mocks = vi.hoisted(() => ({
   mics: [] as Array<{ muted: boolean; stopped: boolean }>,
   watcher: null as null | { onEvent: (content: string) => void; stop: () => void },
   watchers: 0,
+  micError: null as null | string,
+  host: null as null | ToolHost,
 }));
 
 vi.mock("./audioLoop", () => ({
   startMicStreamer: async () => {
+    if (mocks.micError) throw new Error(mocks.micError);
     const mic = { muted: false, stopped: false };
     mocks.mics.push(mic);
     return {
@@ -48,7 +52,8 @@ vi.mock("./t3Bridge/state", () => ({
 }));
 vi.mock("./t3Bridge/tools", () => ({
   OMNIO_TOOLS: [],
-  runTool: async (_name: string, _args: unknown, host: { mute: () => void }) => {
+  runTool: async (_name: string, _args: unknown, host: ToolHost) => {
+    mocks.host = host;
     host.mute();
     return "{}";
   },
@@ -63,8 +68,8 @@ vi.mock("./t3Bridge/watch", () => ({
 
 import { VoiceButton } from "./components/VoiceButton";
 import { VoiceRoot } from "./components/VoiceRoot";
-import { saveSettings } from "./storage";
-import { getVoiceController, isLive, useVoiceStore } from "./voiceStore";
+import { loadCall, saveSettings } from "./storage";
+import { addUserMessage, clearCall, getVoiceController, isLive, useVoiceStore } from "./voiceStore";
 
 const RealWebSocket = window.WebSocket;
 const sockets: FakeSocket[] = [];
@@ -118,12 +123,16 @@ describe("voice call", () => {
     sockets.length = 0;
     mocks.mics.length = 0;
     mocks.watchers = 0;
+    mocks.micError = null;
+    clearCall();
+    useVoiceStore.setState({ lastInteractionId: null });
     window.localStorage.clear();
     saveSettings({ apiKey: "test", voice: "Emma" });
     vi.stubGlobal("WebSocket", FakeSocket);
   });
   afterEach(() => {
     getVoiceController()?.stop();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -171,6 +180,59 @@ describe("voice call", () => {
     sockets[0]!.drop();
     expect(status()).toBe("error");
     expect(store().error).toContain("dropped");
+  });
+
+  it("keeps the microphone off when the computer slept while reconnecting", async () => {
+    await using _screen = await render(<VoiceRoot router={{} as AppRouter} />);
+    await startCall();
+    sockets[0]!.drop();
+    await vi.waitFor(() => expect(sockets).toHaveLength(2), { timeout: 3_000 });
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now + 3_600_000);
+    sockets[1]!.ready("i1");
+    await vi.waitFor(() => expect(status()).toBe("error"));
+    expect(mocks.mics).toHaveLength(1);
+    expect(store().lastInteractionId).toBe("i1");
+  });
+
+  it.each(["connection", "microphone"])(
+    "keeps the last transcript when the %s of a new call fails",
+    async (failing) => {
+      await using _screen = await render(<VoiceRoot router={{} as AppRouter} />);
+      await startCall();
+      addUserMessage("Remember this");
+      getVoiceController()!.stop();
+      const saved = loadCall("main");
+
+      getVoiceController()!.start();
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      expect(store().messages).toEqual([]);
+      mocks.micError = "No microphone";
+      if (failing === "microphone") sockets[1]!.ready("i2");
+      else sockets[1]!.drop();
+      await vi.waitFor(() => expect(status()).toBe("error"));
+      expect(store().messages).toMatchObject([{ text: "Remember this" }]);
+      expect(store().lastInteractionId).toBe("i1");
+      expect(loadCall("main")).toEqual(saved);
+      expect(saved?.messages).toHaveLength(1);
+    },
+  );
+
+  it("does not let a slow tool of an ended call touch the next one", async () => {
+    await using _screen = await render(<VoiceRoot router={{} as AppRouter} />);
+    await startCall();
+    sockets[0]!.receive({ type: "tool_call", call_id: "c1", name: "switch_context" });
+    await vi.waitFor(() => expect(mocks.host).not.toBeNull());
+    const { moveVoice, addAction, mute } = mocks.host!;
+    getVoiceController()!.start();
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    sockets[1]!.ready("i2");
+    await vi.waitFor(() => expect(status()).toBe("ready"));
+    const before = store();
+    expect(() => moveVoice(chat("other"))).toThrow("over");
+    addAction("Stopped something");
+    mute();
+    expect(store()).toBe(before);
   });
 
   it("starts, moves and ends a call from a side chat's mic button", async () => {

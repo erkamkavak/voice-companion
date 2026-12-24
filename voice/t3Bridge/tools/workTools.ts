@@ -1,22 +1,25 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import { CommandId } from "@t3tools/contracts";
+import { CommandId, type RuntimeMode, type ScopedThreadRef } from "@t3tools/contracts";
 
+import { useComposerDraftStore } from "../../../composerDraftStore";
 import { newMessageId, newThreadId, randomUUID } from "../../../lib/utils";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { threadEnvironment } from "../../../state/threads";
 import { formatVoiceMessage } from "../../voiceMessage";
-import { addAction, bindVoiceTo, useVoiceStore, type BoundChat } from "../../voiceStore";
+import { useVoiceStore, type ActiveChatActions, type BoundChat } from "../../voiceStore";
 import {
-  findCurrentThread,
   findProject,
   findThread,
+  findThreadById,
   isSideChat,
   listLiveProjects,
   listProjectThreads,
   listThreadsByRecency,
   openChat,
   refOf,
+  requireCurrentThread,
+  type VisibleThread,
 } from "../chats";
 import { requiredText, textArg, type ToolArgs, type VoiceTool } from "./tool";
 
@@ -51,7 +54,7 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
           "Not bound to a chat and no chat is open. Call switch_context with a thread first.",
         );
       }
-      const thread = findThread(threadId);
+      const thread = findThreadById(threadId);
       const composer = activeChat?.threadId === threadId ? activeChatActions : null;
       const sent = {
         status: "dispatched_running",
@@ -66,7 +69,7 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
       // it, and answer an open question or decline an approval with the voice message.
       if (!thread) {
         if (composer) {
-          await composer.sendDraft(text);
+          await sendDraft(composer, threadId, text);
           return sent;
         }
         throw new Error(
@@ -76,6 +79,8 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
         );
       }
 
+      const runtimeMode = chosenRuntimeMode(thread);
+      if (runtimeMode !== thread.runtimeMode) await setRuntimeMode(refOf(thread), runtimeMode);
       const modelSelection = composer?.getModelSelection() ?? thread.modelSelection;
       const result = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId: thread.environmentId,
@@ -83,7 +88,7 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
           threadId: thread.id,
           message: newUserMessage(text),
           ...(modelSelection === undefined ? {} : { modelSelection }),
-          runtimeMode: thread.runtimeMode,
+          runtimeMode,
           interactionMode: thread.interactionMode ?? "default",
           dispatchMode: "steer",
           createdAt: new Date().toISOString(),
@@ -106,7 +111,7 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
       focus_ui: { type: "boolean", description: "Open the new chat on screen (default true)." },
     },
     required: ["project", "prompt"],
-    run: async (args, { router }) => {
+    run: async (args, { router, moveVoice }) => {
       const projectName = requiredText(args, "project");
       const text = messageFromUser(args);
       const project = findProject(projectName);
@@ -131,7 +136,7 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
       const createdAt = new Date().toISOString();
       const settings = {
         modelSelection: template.modelSelection,
-        runtimeMode: template.runtimeMode,
+        runtimeMode: chosenRuntimeMode(template),
         interactionMode: "default",
       } as const;
       const result = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
@@ -166,7 +171,7 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
         projectTitle: project.title,
         isDraft: false,
       };
-      bindVoiceTo(chat, `New chat in ${project.title}: ${title}`);
+      moveVoice(chat, `New chat in ${project.title}: ${title}`);
       const focusUi = args.focus_ui !== false;
       if (focusUi) await openChat(router, chat);
       return {
@@ -192,13 +197,11 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
     run: async (args, host) => {
       const text = withVerbatimWords(requiredText(args, "prompt"), textArg(args.verbatim_words));
       const title = textArg(args.title).slice(0, 60) || "Side lookup";
-      const current = findCurrentThread(host.router);
+      const current = requireCurrentThread(host.router);
       // The server refuses a side chat of a side chat, so start it from the parent.
-      const parentId = current && isSideChat(current) ? current.lineage.parentThreadId : null;
-      const source = parentId ? findThread(String(parentId)) : current;
-      if (!source) {
-        throw new Error("Bind or open an existing thread first to launch a parallel side thread.");
-      }
+      const parentId = isSideChat(current) ? current.lineage.parentThreadId : null;
+      const source = parentId ? findThreadById(String(parentId)) : current;
+      if (!source) throw new Error("The parent of this side chat cannot be reached.");
 
       const { environmentId } = source;
       const sideThreadId = newThreadId();
@@ -212,7 +215,11 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
         },
       });
       if (fork._tag === "Failure") throw new Error("Could not fork a side thread.");
+      const sideRef = scopeThreadRef(environmentId, sideThreadId);
 
+      // The new side chat has the access mode its parent had on the server.
+      const runtimeMode = chosenRuntimeMode(current);
+      if (runtimeMode !== source.runtimeMode) await setRuntimeMode(sideRef, runtimeMode);
       const turn = await runAtomCommand(appAtomRegistry, threadEnvironment.startTurn, {
         environmentId,
         input: {
@@ -220,7 +227,7 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
           message: newUserMessage(text),
           ...(source.modelSelection === undefined ? {} : { modelSelection: source.modelSelection }),
           titleSeed: title,
-          runtimeMode: source.runtimeMode,
+          runtimeMode,
           interactionMode: "default",
           createdAt: new Date().toISOString(),
           ...RESEND_UNTIL_ANSWERED,
@@ -230,8 +237,8 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
         throw new Error("Side thread forked, but starting its turn failed.");
       }
 
-      host.watchSideChat(scopeThreadRef(environmentId, sideThreadId), title);
-      addAction(`Side lookup: ${title}`);
+      host.watchSideChat(sideRef, title);
+      host.addAction(`Side lookup: ${title}`);
       return {
         status: "dispatched_running",
         side_thread_id: sideThreadId,
@@ -249,10 +256,10 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
         description: "Optional thread ID. Omit to stop bound_chat (or viewed thread).",
       },
     },
-    run: async (args, { router }) => {
+    run: async (args, { router, addAction }) => {
       const query = textArg(args.thread_id);
-      const thread = query ? findThread(query) : findCurrentThread(router);
-      if (!thread) throw new Error("No bound, active, or matching thread found.");
+      const thread = query ? findThread(query) : requireCurrentThread(router);
+      if (!thread) throw new Error(`No chat matches "${query}".`);
       const result = await runAtomCommand(appAtomRegistry, threadEnvironment.interruptTurn, {
         environmentId: thread.environmentId,
         input: { threadId: refOf(thread).threadId, createdAt: new Date().toISOString() },
@@ -263,6 +270,44 @@ export const workTools: Readonly<Record<string, VoiceTool>> = {
     },
   },
 };
+
+/**
+ * The access mode the user picked for a chat, such as Supervised. T3 Code keeps a new pick in the
+ * chat's composer, and saves it on the server only when a message is sent from there.
+ */
+function chosenRuntimeMode(thread: VisibleThread): RuntimeMode {
+  const composer = useComposerDraftStore.getState().getComposerDraft(refOf(thread));
+  return composer?.runtimeMode ?? thread.runtimeMode;
+}
+
+/** A message to an existing chat runs in the mode saved on the server, so save it first. */
+async function setRuntimeMode(ref: ScopedThreadRef, runtimeMode: RuntimeMode): Promise<void> {
+  const result = await runAtomCommand(appAtomRegistry, threadEnvironment.setRuntimeMode, {
+    environmentId: ref.environmentId,
+    input: { threadId: ref.threadId, runtimeMode, createdAt: new Date().toISOString() },
+  });
+  if (result._tag === "Failure") {
+    throw new Error("Could not apply the chat's access mode, so the message was not sent.");
+  }
+}
+
+/** The composer shows its own errors and tells the caller nothing, so check what it did. */
+async function sendDraft(
+  composer: ActiveChatActions,
+  threadId: string,
+  text: string,
+): Promise<void> {
+  const readDrafts = () => useComposerDraftStore.getState().draftThreadsByThreadKey;
+  const key = Object.entries(readDrafts()).find(([, draft]) => draft.threadId === threadId)?.[0];
+  await composer.sendDraft(text);
+  // A sent draft is marked with the chat it became, and removed once that chat is open.
+  const draft = key === undefined ? undefined : readDrafts()[key];
+  if (draft && !draft.promotedTo) {
+    throw new Error(
+      "T3 Code did not send the message, and the chat on screen shows why. No work has started. Tell the user, and do not send it again by yourself.",
+    );
+  }
+}
 
 function newUserMessage(text: string) {
   return { messageId: newMessageId(), role: "user", text, attachments: [] } as const;

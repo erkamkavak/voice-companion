@@ -65,7 +65,7 @@ index 49ecf3c0..2ac0ad0c 100644
      "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
      ...windowControlsInsetStyle,
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index e80646c8..b13f614e 100644
+index e80646c8..4f1fb40a 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
 @@ -348,6 +348,8 @@ import {
@@ -77,7 +77,7 @@ index e80646c8..b13f614e 100644
  import {
    buildComposerPromptHistoryEntries,
    type ComposerPromptHistory,
-@@ -3681,6 +3683,44 @@ export default function ChatView(props: ChatViewProps) {
+@@ -3681,6 +3683,49 @@ export default function ChatView(props: ChatViewProps) {
    };
    const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
    const onComposerSendStable = useStableCallback(onSend);
@@ -111,6 +111,11 @@ index e80646c8..b13f614e 100644
 +            "This new chat has unsent typed text. Ask the user to send or clear it first.",
 +          );
 +        }
++        if (sendContext.multipleModelSelections !== null) {
++          throw new Error(
++            "This new chat starts several models at once, which voice cannot follow. Ask the user to pick one model, or to send it by hand.",
++          );
++        }
 +        await onComposerSendStable(undefined, "steer", "foreground", undefined, {
 +          prompt,
 +          sendContext: { ...sendContext, prompt },
@@ -122,7 +127,7 @@ index e80646c8..b13f614e 100644
    const sendPreviewAnnotation = (
      annotation: PreviewAnnotationPayload,
      image: ComposerImageAttachment | null,
-@@ -4405,6 +4445,13 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4405,6 +4450,13 @@ export default function ChatView(props: ChatViewProps) {
                          : undefined
                      }
                    >

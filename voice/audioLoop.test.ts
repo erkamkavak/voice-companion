@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 vi.mock("../speech/pcmWorklet.ts?worker&url", () => ({ default: "worklet.js" }));
 
-import { PcmOutputPlayer } from "./audioLoop";
+import { PcmOutputPlayer, startMicStreamer } from "./audioLoop";
 
 const starts: number[] = [];
 let ctx: FakeContext;
@@ -49,4 +49,42 @@ describe("PcmOutputPlayer", () => {
     expect(starts[2]).toBeCloseTo(1.14);
     clearInterval((player as unknown as { timer: number }).timer);
   });
+});
+
+describe("startMicStreamer", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(["AudioContext", "addModule", "AudioWorkletNode"])(
+    "turns the microphone off when %s fails",
+    async (failing) => {
+      const failWhen = (name: string) => {
+        if (name === failing) throw new Error(`${name} failed`);
+      };
+      const stop = vi.fn();
+      const stream = { getTracks: () => [{ stop }] };
+      vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: async () => stream } });
+      vi.stubGlobal(
+        "AudioContext",
+        class {
+          state = "running";
+          audioWorklet = { addModule: async () => failWhen("addModule") };
+          constructor() {
+            failWhen("AudioContext");
+          }
+          createMediaStreamSource() {}
+          async close() {}
+        },
+      );
+      vi.stubGlobal(
+        "AudioWorkletNode",
+        class {
+          constructor() {
+            failWhen("AudioWorkletNode");
+          }
+        },
+      );
+      await expect(startMicStreamer({ onChunk: () => {} })).rejects.toThrow(`${failing} failed`);
+      expect(stop).toHaveBeenCalledOnce();
+    },
+  );
 });

@@ -28,7 +28,7 @@ const chat = (id: string, parentThreadId: string | null = null) => ({
   parentThreadId,
 });
 const view = (threadId: string) =>
-  useVoiceStore.setState({ activeChat: { threadId } as ActiveChat });
+  useVoiceStore.setState({ activeChat: { threadId, threadRef: ref(threadId) } as ActiveChat });
 
 describe("voice call", () => {
   beforeEach(() => {
@@ -83,6 +83,18 @@ describe("where the call shows", () => {
     useRightPanelStore.getState().close(ref("main"));
     expect(getVoicePlacement()).toBe("elsewhere");
   });
+});
+
+it("shows the call in the sidebar while the maximized right panel covers the chat", () => {
+  const panel = useRightPanelStore.getState();
+  view("covered");
+  bindVoiceTo(chat("covered"));
+  panel.open(ref("covered"), "diff");
+  expect(getVoicePlacement()).toBe("chat");
+  panel.setMaximized(ref("covered"), true);
+  expect(getVoicePlacement()).toBe("behind-panel");
+  panel.close(ref("covered"));
+  expect(getVoicePlacement()).toBe("chat");
 });
 
 it("reports only the last few messages of a chat, cut short", () => {

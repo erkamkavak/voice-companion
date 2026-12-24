@@ -6,7 +6,7 @@ import {
 } from "../../components/backgroundThreadAnnouncement";
 import { activeThreadId, getVoicePlacement, useVoiceStore } from "../voiceStore";
 import {
-  findThread,
+  findThreadById,
   formatActivityLabel,
   getRecentMessages,
   getViewedThreadRef,
@@ -110,7 +110,7 @@ export function describeBoundChat(): Record<string, unknown> | null {
   const { boundChat, activeChat } = useVoiceStore.getState();
   if (!boundChat) return null;
 
-  const thread = findThread(boundChat.threadId);
+  const thread = findThreadById(boundChat.threadId);
   const project = thread ? projectOf(thread) : null;
   // A draft is not on the server yet: what is on screen is all there is to know.
   const screen = activeChat?.threadId === boundChat.threadId ? activeChat : null;

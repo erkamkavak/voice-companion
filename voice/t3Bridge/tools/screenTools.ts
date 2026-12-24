@@ -9,8 +9,14 @@ import type { AppRouter } from "../../../router";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { previewEnvironment } from "../../../state/preview";
 import { projectEnvironment } from "../../../state/projects";
-import { addAction, getVoicePlacement, useVoiceStore } from "../../voiceStore";
-import { findCurrentThread, findThread, getViewedThreadRef, workspaceFolderOf } from "../chats";
+import { getVoicePlacement, useVoiceStore } from "../../voiceStore";
+import {
+  findCurrentThread,
+  findThreadById,
+  getCurrentActiveChat,
+  getViewedThreadRef,
+  workspaceFolderOf,
+} from "../chats";
 import { countArg, requiredText, textArg, type VoiceTool } from "./tool";
 
 const DEFAULT_SNIPPET_LINES = 120;
@@ -29,7 +35,7 @@ export const screenTools: Readonly<Record<string, VoiceTool>> = {
       line: { type: "integer", description: "Optional 1-based line number to reveal." },
     },
     required: ["relative_path"],
-    run: (args, { router }) => {
+    run: (args, { router, addAction }) => {
       const path = requiredText(args, "relative_path");
       const line = countArg(args.line);
       const ref = getPanelThreadRef(router, "same-folder");
@@ -53,11 +59,11 @@ export const screenTools: Readonly<Record<string, VoiceTool>> = {
         description: "Optional relative file path to reveal in the latest turn diff.",
       },
     },
-    run: (args, { router }) => {
+    run: (args, { router, addAction }) => {
       const scope = args.scope === "branch" || args.scope === "unstaged" ? args.scope : null;
       const filePath = textArg(args.file_path) || null;
       const ref = getPanelThreadRef(router, scope ? "same-folder" : "same-chat");
-      const latestRunId = findThread(String(ref.threadId))?.latestRun?.runId;
+      const latestRunId = findThreadById(String(ref.threadId))?.latestRun?.runId;
       const diffPanel = useDiffPanelStore.getState();
       if (scope) diffPanel.selectGitScope(ref, scope);
       else if (latestRunId) diffPanel.selectTurn(ref, latestRunId, filePath ?? undefined);
@@ -80,7 +86,7 @@ export const screenTools: Readonly<Record<string, VoiceTool>> = {
       },
     },
     required: ["url"],
-    run: async (args, { router }) => {
+    run: async (args, { router, addAction }) => {
       const url = normalizeUrl(requiredText(args, "url"));
       const threadRef =
         getViewedThreadRef(router) ?? useVoiceStore.getState().boundChat?.threadRef ?? null;
@@ -105,9 +111,9 @@ export const screenTools: Readonly<Record<string, VoiceTool>> = {
       },
     },
     required: ["relative_path"],
-    run: async (args, { router }) => {
+    run: async (args, { router, addAction }) => {
       const relativePath = requiredText(args, "relative_path");
-      const { activeChat } = useVoiceStore.getState();
+      const activeChat = getCurrentActiveChat();
       const thread = findCurrentThread(router);
       const environmentId = thread?.environmentId ?? activeChat?.threadRef?.environmentId;
       const cwd = (thread ? workspaceFolderOf(thread) : null) ?? activeChat?.projectCwd;
@@ -156,8 +162,8 @@ function getPanelThreadRef(router: AppRouter, need: "same-folder" | "same-chat")
   const viewedRef = getViewedThreadRef(router);
   const { boundChat } = useVoiceStore.getState();
   if (boundChat && getVoicePlacement() === "elsewhere") {
-    const bound = findThread(boundChat.threadId);
-    const viewed = viewedRef ? findThread(String(viewedRef.threadId)) : null;
+    const bound = findThreadById(boundChat.threadId);
+    const viewed = viewedRef ? findThreadById(String(viewedRef.threadId)) : null;
     const folder = bound && workspaceFolderOf(bound);
     const sameFolder =
       folder !== null &&

@@ -1,10 +1,9 @@
-import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import { ThreadId, type ModelSelection, type ScopedThreadRef } from "@t3tools/contracts";
+import type { ModelSelection, ScopedThreadRef } from "@t3tools/contracts";
 import { useEffect } from "react";
 import { create } from "zustand";
 
 import { randomUUID } from "../lib/utils";
-import { useRightPanelStore } from "../rightPanelStore";
+import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import type { OmnioConnectionStatus } from "./omnioClient";
 import type { VoiceController } from "./voiceController";
 
@@ -146,6 +145,13 @@ export function markCallEnded(): void {
 /** Forgets the last call and its transcript. */
 export function clearCall(): void {
   useVoiceStore.setState(NO_CALL);
+}
+
+/** The last call as the user sees it, to put back when a new one never gets through. */
+export function readLastCall() {
+  const { messages, startedAt, endedAt, durationSec, lastCall, lastInteractionId } =
+    useVoiceStore.getState();
+  return { messages, startedAt, endedAt, durationSec, lastCall, lastInteractionId };
 }
 
 // ── Transcript ───────────────────────────────────────────────────────────────────────────────────
@@ -297,29 +303,36 @@ export function useReportActiveChat(chat: ActiveChat | null, actions: ActiveChat
 /**
  * One rule for every surface, so exactly one of them shows the call:
  *
- * - "chat":      voice is on the active chat. The card sits above its composer.
- * - "side-chat": voice is on a side chat that is open beside the active chat. The card sits above
- *                the side chat's composer.
- * - "elsewhere": voice is on a chat that is not on screen. The sidebar shows the call.
- * - "all-chats": voice is on no single chat. The sidebar shows the call.
+ * - "chat":         voice is on the active chat. The card sits above its composer.
+ * - "behind-panel": the same, but the maximized right panel covers the chat. The sidebar shows the
+ *                   call.
+ * - "side-chat":    voice is on a side chat that is open beside the active chat. The card sits above
+ *                   the side chat's composer.
+ * - "elsewhere":    voice is on a chat that is not on screen. The sidebar shows the call.
+ * - "all-chats":    voice is on no single chat. The sidebar shows the call.
  */
-export type VoicePlacement = "chat" | "side-chat" | "elsewhere" | "all-chats";
+export type VoicePlacement = "chat" | "behind-panel" | "side-chat" | "elsewhere" | "all-chats";
 
 type PanelsByThread = ReturnType<typeof useRightPanelStore.getState>["byThreadKey"];
 
 function placementOf(
   boundChat: BoundChat | null,
-  viewedThreadId: string | null,
+  activeId: string | null,
+  activeRef: ScopedThreadRef | null,
   panels: PanelsByThread,
 ): VoicePlacement {
   if (boundChat === null) return "all-chats";
-  if (boundChat.threadId === viewedThreadId) return "chat";
-  const parentId = boundChat.parentThreadId ?? null;
-  if (parentId === null || parentId !== viewedThreadId || !boundChat.threadRef) return "elsewhere";
-  const parentRef = scopeThreadRef(boundChat.threadRef.environmentId, ThreadId.make(parentId));
-  const panel = panels[scopedThreadKey(parentRef)];
-  const sideChatIsOpen = panel?.isOpen && panel.activeSurfaceId === `thread:${boundChat.threadId}`;
-  return sideChatIsOpen ? "side-chat" : "elsewhere";
+  const panel = selectThreadRightPanelState(panels, activeRef);
+  if (boundChat.threadId === activeId) {
+    return panel.isOpen && panel.maximized ? "behind-panel" : "chat";
+  }
+  const isSideChatOfActive = activeId !== null && boundChat.parentThreadId === activeId;
+  const isTabOpen = panel.isOpen && panel.activeSurfaceId === `thread:${boundChat.threadId}`;
+  return isSideChatOfActive && isTabOpen ? "side-chat" : "elsewhere";
+}
+
+function activeThreadRef({ activeChat }: VoiceState): ScopedThreadRef | null {
+  return activeChat?.threadRef ?? null;
 }
 
 export function getVoicePlacement(): VoicePlacement {
@@ -327,14 +340,16 @@ export function getVoicePlacement(): VoicePlacement {
   return placementOf(
     state.boundChat,
     activeThreadId(state),
+    activeThreadRef(state),
     useRightPanelStore.getState().byThreadKey,
   );
 }
 
 export function useVoicePlacement(): VoicePlacement {
   const boundChat = useVoiceStore((s) => s.boundChat);
-  const viewedThreadId = useVoiceStore(activeThreadId);
-  return useRightPanelStore((s) => placementOf(boundChat, viewedThreadId, s.byThreadKey));
+  const activeId = useVoiceStore(activeThreadId);
+  const activeRef = useVoiceStore(activeThreadRef);
+  return useRightPanelStore((s) => placementOf(boundChat, activeId, activeRef, s.byThreadKey));
 }
 
 // ── Controller ───────────────────────────────────────────────────────────────────────────────────

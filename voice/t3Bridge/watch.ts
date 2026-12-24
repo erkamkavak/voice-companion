@@ -14,7 +14,7 @@ import { liveShellEnvironmentIdsAtom } from "../../state/shell";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { addAction, addChatResponse, useVoiceStore } from "../voiceStore";
 import {
-  findThread,
+  findThreadById,
   getLastAnswer,
   getViewedThreadRef,
   listVisibleThreads,
@@ -28,7 +28,8 @@ import { buildState, fitEventJson, type StateName } from "./state";
 /** Enough to announce another chat's result; read_thread has the rest. */
 const MAX_OTHER_CHAT_ANSWER_CHARS = 700;
 const STATE_PUSH_DELAY_MS = 200;
-const SIDE_ANSWER_GRACE_MS = 4_000;
+/** The end of a run can arrive before its answer. */
+const ANSWER_GRACE_MS = 4_000;
 
 export interface T3Watcher {
   /** Reports the answer of a side chat that voice started for a quick lookup. */
@@ -87,7 +88,8 @@ export function watchT3(input: {
   ): boolean => {
     const key = scopedThreadKey(ref);
     const answer = getLastAnswer(ref);
-    if (!answer || reportedAnswerByKey.get(key) === answer.id) return false;
+    // Never a part of an answer: it is reported once, so the rest would be lost.
+    if (!answer?.final || reportedAnswerByKey.get(key) === answer.id) return false;
     reportedAnswerByKey.set(key, answer.id);
     const isBound = isBoundChat(ref.threadId);
     const inFull = isBound || event === "side_thread_response";
@@ -104,9 +106,17 @@ export function watchT3(input: {
     return true;
   };
 
+  const graceTimers = new Set<number>();
+  const afterGrace = (run: () => void) => {
+    const timer = window.setTimeout(() => {
+      graceTimers.delete(timer);
+      run();
+    }, ANSWER_GRACE_MS);
+    graceTimers.add(timer);
+  };
+
   // ── Side lookups ──
   const sideChats = new Map<string, () => void>();
-  const sideChatTimers = new Set<number>();
   const stopWatchingSideChat = (key: string) => {
     sideChats.get(key)?.();
     sideChats.delete(key);
@@ -131,8 +141,7 @@ export function watchT3(input: {
 
   /** If no answer arrives, the lookup failed or was stopped: say so, or Omnio waits forever. */
   const reportMissingSideAnswer = (thread: VisibleThread, key: string, status: string | null) => {
-    const timer = window.setTimeout(() => {
-      sideChatTimers.delete(timer);
+    afterGrace(() => {
       if (!sideChats.has(key)) return;
       stopWatchingSideChat(key);
       sendEvent({
@@ -143,8 +152,7 @@ export function watchT3(input: {
         response: null,
         message: "The side lookup ended without an answer.",
       });
-    }, SIDE_ANSWER_GRACE_MS);
-    sideChatTimers.add(timer);
+    });
   };
 
   // ── The bound chat ──
@@ -154,7 +162,7 @@ export function watchT3(input: {
 
   const watchBoundChat = () => {
     const { boundChat } = useVoiceStore.getState();
-    const thread = boundChat ? findThread(boundChat.threadId) : null;
+    const thread = boundChat ? findThreadById(boundChat.threadId) : null;
     const ref = thread ? refOf(thread) : (boundChat?.threadRef ?? getViewedThreadRef(input.router));
     const key = ref ? scopedThreadKey(ref) : null;
     if (key === boundKey) return;
@@ -168,7 +176,7 @@ export function watchT3(input: {
     /** An answer from before voice came here is old news. */
     const skipCurrentAnswer = () => {
       const answer = getLastAnswer(ref);
-      if (answer) reportedAnswerByKey.set(key, answer.id);
+      if (answer?.final) reportedAnswerByKey.set(key, answer.id);
     };
     skipCurrentAnswer();
     let waitingForOldMessages =
@@ -182,7 +190,7 @@ export function watchT3(input: {
         pushState();
         return;
       }
-      const current = findThread(String(ref.threadId));
+      const current = findThreadById(String(ref.threadId));
       if (!current || resolveBackgroundThreadRunStatus(current) === "running") return;
       reportAnswer(ref, current.title, providerOf(current));
       schedulePush();
@@ -203,6 +211,30 @@ export function watchT3(input: {
     statusByKey.set(key, status);
     requestByKey.set(key, openRequest);
     return { key, status, finished, newRequest: isNewRequest ? request : null };
+  };
+
+  const reportFinished = (thread: VisibleThread, status: string | null) =>
+    sendEvent({
+      event: "thread_finished",
+      thread_id: thread.id,
+      title: thread.title,
+      provider: providerOf(thread),
+      is_bound_chat: isBoundChat(thread.id),
+      status,
+    });
+
+  /** watchBoundChat reports the answer when it arrives; a run without one still has to be told. */
+  const reportFinishedWithoutAnswer = (
+    thread: VisibleThread,
+    key: string,
+    status: string | null,
+  ) => {
+    const reportedBefore = reportedAnswerByKey.get(key);
+    afterGrace(() => {
+      const isReported =
+        reportedAnswerByKey.get(key) !== reportedBefore || hasFinalAnswerOfLatestRun(thread);
+      if (!isReported && statusByKey.get(key) !== "running") reportFinished(thread, status);
+    });
   };
 
   const checkThreads = () => {
@@ -227,20 +259,13 @@ export function watchT3(input: {
         reportMissingSideAnswer(thread, key, status);
         continue;
       }
-      const answer = getLastAnswer(refOf(thread));
-      // Messages kept from an earlier visit may not have the new answer yet.
-      const isCurrent = answer !== null && answer.runId === (thread.latestRun?.runId ?? null);
-      if (answer && (isCurrent || isBoundChat(thread.id))) {
+      if (hasFinalAnswerOfLatestRun(thread)) {
         reportAnswer(refOf(thread), thread.title, providerOf(thread));
+      } else if (isBoundChat(thread.id)) {
+        if (reportAnswer(refOf(thread), thread.title, providerOf(thread))) continue;
+        reportFinishedWithoutAnswer(thread, key, status);
       } else {
-        sendEvent({
-          event: "thread_finished",
-          thread_id: thread.id,
-          title: thread.title,
-          provider: providerOf(thread),
-          is_bound_chat: isBoundChat(thread.id),
-          status,
-        });
+        reportFinished(thread, status);
       }
     }
     schedulePush();
@@ -274,7 +299,7 @@ export function watchT3(input: {
     },
     stop: () => {
       if (pushTimer !== null) window.clearTimeout(pushTimer);
-      for (const timer of sideChatTimers) window.clearTimeout(timer);
+      for (const timer of graceTimers) window.clearTimeout(timer);
       for (const key of [...sideChats.keys()]) stopWatchingSideChat(key);
       stopWatchingBoundChat();
       for (const unsubscribe of unsubscribes) unsubscribe();
@@ -284,6 +309,12 @@ export function watchT3(input: {
 
 function isBoundChat(threadId: string): boolean {
   return useVoiceStore.getState().boundChat?.threadId === String(threadId);
+}
+
+/** Messages kept from an earlier visit may not have the new answer yet. */
+function hasFinalAnswerOfLatestRun(thread: VisibleThread): boolean {
+  const answer = getLastAnswer(refOf(thread));
+  return answer !== null && answer.final && answer.runId === (thread.latestRun?.runId ?? null);
 }
 
 function providerOf(thread: VisibleThread): string | null {

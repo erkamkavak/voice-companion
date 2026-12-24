@@ -217,6 +217,10 @@ function EndedCall() {
   };
   const dismiss = () => {
     const state = useVoiceStore.getState();
+    if (state.error !== null && state.messages.length > 0) {
+      useVoiceStore.setState({ error: null });
+      return;
+    }
     // Saved under the chat voice was on, which may not be the one on screen.
     deleteCall(
       state.lastCall ? (state.lastCall.boundChat?.threadId ?? null) : activeThreadId(state),
@@ -250,8 +254,8 @@ function EndedCall() {
             type="button"
             onClick={dismiss}
             className={iconButton}
-            title="Dismiss transcript"
-            aria-label="Dismiss transcript"
+            title={error ? "Dismiss error" : "Dismiss transcript"}
+            aria-label={error ? "Dismiss error" : "Dismiss transcript"}
           >
             <X className="size-3.5" />
           </button>

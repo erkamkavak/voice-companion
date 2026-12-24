@@ -20,13 +20,13 @@ import {
 
 /**
  * Whether the app itself, not a chat, has to show the call: All chats mode, voice on a chat that is
- * not on screen, or a call that failed on a page without a chat.
+ * not on screen or is covered, or a call that failed on a page without a chat.
  */
 export function useVoiceOutsideChat(): boolean {
   const live = useVoiceStore(isLive);
   const failedOffChat = useVoiceStore((s) => s.error !== null && activeThreadId(s) === null);
   const placement = useVoicePlacement();
-  return live ? placement === "all-chats" || placement === "elsewhere" : failedOffChat;
+  return live ? placement !== "chat" && placement !== "side-chat" : failedOffChat;
 }
 
 /** At the bottom of the thread sidebar. Takes its own space, so it never covers a chat. */
@@ -87,7 +87,9 @@ function VoiceCallPanel() {
 function LiveCall() {
   const speaking = useVoiceStore((s) => s.speaking);
   const bound = useVoiceStore((s) => s.boundChat);
-  const onChatPage = useVoiceStore((s) => activeThreadId(s) !== null);
+  const canMoveHere = useVoiceStore(
+    (s) => activeThreadId(s) !== null && activeThreadId(s) !== s.boundChat?.threadId,
+  );
   const timer = useCallTimer();
   const where = bound === null ? null : bound.parentThreadId ? "Side chat" : bound.projectTitle;
 
@@ -137,7 +139,7 @@ function LiveCall() {
             Go back
           </button>
         )}
-        {onChatPage && (
+        {canMoveHere && (
           <button
             type="button"
             onClick={() => getVoiceController()?.moveToActiveChat()}

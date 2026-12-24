@@ -35,7 +35,13 @@ describe("tool descriptions", () => {
 });
 
 describe("tools", () => {
-  const host = { router: {} as never, watchSideChat: vi.fn(), mute: vi.fn() };
+  const host = {
+    router: {} as never,
+    moveVoice: vi.fn(),
+    addAction: vi.fn(),
+    watchSideChat: vi.fn(),
+    mute: vi.fn(),
+  };
 
   it("names only tools that exist in the instructions", () => {
     const names = OMNIO_TOOLS.map((tool) => tool.name);

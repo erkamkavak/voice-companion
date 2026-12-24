@@ -29,9 +29,12 @@ export function nextReconnectDelay(state: ReconnectState, now: number): number |
   return isReconnectExpired(state, now + delay) ? null : delay;
 }
 
-/** Also true when a retry timer fires late because the computer slept. */
-export function isReconnectExpired(state: ReconnectState, now: number): boolean {
-  return now - state.droppedAt > RECONNECT_WINDOW_MS;
+/** Also true when the computer slept, which makes a timer or a connection come late. */
+export function isReconnectExpired(
+  { droppedAt }: Pick<ReconnectState, "droppedAt">,
+  now: number,
+): boolean {
+  return now - droppedAt > RECONNECT_WINDOW_MS;
 }
 
 /** The microphone delivers audio about ten times a second, even muted, unless the computer sleeps. */

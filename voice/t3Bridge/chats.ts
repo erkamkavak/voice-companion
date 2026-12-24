@@ -19,7 +19,7 @@ import {
   resolveThreadRouteTarget,
 } from "../../threadRoutes";
 import { useUiStateStore } from "../../uiStateStore";
-import { useVoiceStore, type BoundChat } from "../voiceStore";
+import { useVoiceStore, type BoundChat, type ActiveChat } from "../voiceStore";
 
 // Reads T3 Code's chats and projects. Nothing here changes a chat.
 
@@ -85,7 +85,11 @@ export function listLiveProjects() {
 
 // ── Lookups ──────────────────────────────────────────────────────────────────────────────────────
 
-/** An exact id or title wins; among partial title matches, the most recently active chat. */
+export function findThreadById(threadId: string): VisibleThread | null {
+  return listVisibleThreads().find((t) => String(t.id) === threadId) ?? null;
+}
+
+/** For names the user says: an exact id or title wins; among partial title matches, the most recently active chat. */
 export function findThread(query: string) {
   const trimmed = query.trim();
   if (!trimmed) return null;
@@ -166,15 +170,34 @@ export function getViewedThreadRef(router: AppRouter): ScopedThreadRef | null {
   return resolveActiveThreadRouteRef(target, draft);
 }
 
-/** Where work goes when no chat is named: the bound chat, else the one on screen. */
+/**
+ * Where work goes when no chat is named: the bound chat, or the one on screen in All chats mode.
+ * A bound chat that cannot be reached gives null, never the chat that happens to be on screen.
+ */
 export function findCurrentThread(router: AppRouter): VisibleThread | null {
   const { boundChat } = useVoiceStore.getState();
-  const bound = boundChat ? findThread(boundChat.threadId) : null;
-  if (bound) return bound;
+  if (boundChat) return findThreadById(boundChat.threadId);
   const viewedRef = getViewedThreadRef(router);
   if (!viewedRef) return null;
   const viewedKey = scopedThreadKey(viewedRef);
   return listVisibleThreads().find((t) => scopedThreadKey(refOf(t)) === viewedKey) ?? null;
+}
+
+export function requireCurrentThread(router: AppRouter): VisibleThread {
+  const thread = findCurrentThread(router);
+  if (thread) return thread;
+  const { boundChat } = useVoiceStore.getState();
+  throw new Error(
+    boundChat
+      ? `"${boundChat.title}" cannot be reached: it may be offline, archived, or an unsent draft. Nothing was done. Tell the user; do not use another chat instead.`
+      : "No chat is open. Call switch_context with a thread first.",
+  );
+}
+
+/** What the screen shows of the current chat, which may be a draft; null when it is not on screen. */
+export function getCurrentActiveChat(): ActiveChat | null {
+  const { boundChat, activeChat } = useVoiceStore.getState();
+  return boundChat === null || boundChat.threadId === activeChat?.threadId ? activeChat : null;
 }
 
 // ── What a chat needs, and when it was active ────────────────────────────────────────────────────
@@ -275,18 +298,28 @@ export function getRecentMessages(
     }));
 }
 
-export function getLastAnswer(ref: ScopedThreadRef): {
+export interface Answer {
   readonly id: string;
   readonly runId: string | null;
   readonly text: string;
-} | null {
+  /** False while more of it can still come: the run goes on, or its last words are on their way. */
+  readonly final: boolean;
+}
+
+export function getLastAnswer(ref: ScopedThreadRef): Answer | null {
   const detail = appAtomRegistry.get(environmentThreadDetails.stateAtom(ref));
   if (Option.isNone(detail.data)) return null;
-  const messages = detail.data.value.messages;
+  const { messages, runs } = detail.data.value;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i];
     if (msg && msg.role === "assistant" && msg.text.trim().length > 0) {
-      return { id: String(msg.id), runId: msg.runId ?? null, text: msg.text.trim() };
+      const run = runs.find((r) => r.id === msg.runId);
+      return {
+        id: String(msg.id),
+        runId: msg.runId ?? null,
+        text: msg.text.trim(),
+        final: !msg.streaming && run?.completedAt !== null,
+      };
     }
   }
   return null;
@@ -327,7 +360,7 @@ export function toBoundChat(thread: VisibleThread): BoundChat {
 }
 
 export function findBoundChat(threadId: string): BoundChat | null {
-  const thread = listVisibleThreads().find((t) => String(t.id) === threadId);
+  const thread = findThreadById(threadId);
   return thread ? toBoundChat(thread) : null;
 }
 
@@ -354,7 +387,7 @@ export async function openThread(router: AppRouter, thread: VisibleThread): Prom
 }
 
 export async function openChat(router: AppRouter, chat: BoundChat): Promise<void> {
-  const thread = findThread(chat.threadId);
+  const thread = findThreadById(chat.threadId);
   if (thread) await openThread(router, thread);
   else if (chat.threadRef) await openRef(router, chat.threadRef);
 }

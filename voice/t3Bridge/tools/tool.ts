@@ -1,10 +1,18 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import type { AppRouter } from "../../../router";
+import type { BoundChat } from "../../voiceStore";
 
-/** What tools need from the call they run in. */
+/**
+ * What tools need from the call they run in. A slow tool can outlive its call, so everything that
+ * changes a call goes through here and never reaches the next one.
+ */
 export interface ToolHost {
   readonly router: AppRouter;
+  /** Moves voice to another chat, or to All chats (null). Throws when the call is over. */
+  readonly moveVoice: (chat: BoundChat | null, label?: string) => void;
+  /** Adds a line to the transcript. */
+  readonly addAction: (text: string) => void;
   readonly watchSideChat: (ref: ScopedThreadRef, title: string) => void;
   readonly mute: () => void;
 }
